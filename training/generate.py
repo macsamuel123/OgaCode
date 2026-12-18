@@ -68,6 +68,7 @@ async def _run_one(task: dict, max_steps: int) -> dict:
         return {
             "id": task["id"], "difficulty": task.get("difficulty"), "agent_ok": agent_ok,
             "tools_used": tools_used,
+            "agent_error": (result.error or result.summary)[:300] if result and not passed else "",
             "passed": passed, "steps": result.steps_taken if result else 0,
             "seconds": round(time.time() - started, 1), "test_tail": tail,
             "messages": transcript, "tools": tools,
@@ -108,6 +109,11 @@ def main() -> None:
             "pytest" in json.dumps(m.get("tool_calls") or "") for m in run["messages"])
         print(f"    {'PASS' if run['passed'] else 'fail'} in {run['steps']} steps, {run['seconds']}s"
               f"{'' if ran_tests else '  (never ran the tests)'}")
+        if run["steps"] == 0 and run["agent_error"]:
+            print(f"    model call failed: {run['agent_error']}")
+            if i == 1:
+                print("    Stopping: the model can't be reached, so every task would fail the same way.")
+                break
         with log.open("a") as f:
             f.write(json.dumps({k: v for k, v in run.items() if k not in ("messages", "tools")}) + "\n")
         if run["passed"]:
