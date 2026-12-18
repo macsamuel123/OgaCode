@@ -9,7 +9,6 @@ Usage: python training/make_tasks.py [--per-topic 3] [--out training/data/tasks.
 import argparse
 import ast
 import json
-import re
 from pathlib import Path
 
 from _llm import chat
@@ -34,16 +33,25 @@ Reply with ONLY a JSON object, no markdown:
 """
 
 
-def _parse(raw: str) -> dict | None:
-    raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
+def _parse(raw: str) -> tuple[dict | None, str]:
+    """Return (task, "") or (None, reason). Tolerates code fences, chatter and raw newlines in strings."""
+    start, end = raw.find("{"), raw.rfind("}")
+    if start == -1 or end <= start:
+        return None, "no JSON object in reply"
     try:
-        task = json.loads(raw)
+        task = json.loads(raw[start:end + 1], strict=False)
+    except json.JSONDecodeError as exc:
+        return None, f"bad JSON: {exc}"
+    if not isinstance(task, dict) or not all(k in task for k in ("prompt", "test_code")):
+        return None, "missing prompt or test_code"
+    try:
         ast.parse(task["test_code"])
-    except (json.JSONDecodeError, KeyError, SyntaxError, TypeError):
-        return None
+    except SyntaxError as exc:
+        return None, f"test_code is not valid Python: {exc}"
     if "from solution import" not in task["test_code"] and "import solution" not in task["test_code"]:
-        return None
-    return task
+        return None, "tests never import solution.py"
+    task.setdefault("difficulty", "medium")
+    return task, ""
 
 
 def main() -> None:
@@ -58,6 +66,7 @@ def main() -> None:
 
     topics = [t.strip() for t in (HERE / "topics.txt").read_text().splitlines()
               if t.strip() and not t.startswith("#")]
+    rejects = out.parent / "rejects.jsonl"
     made = skipped = failed = 0
     with out.open("a") as f:
         for ti, topic in enumerate(topics):
@@ -66,11 +75,18 @@ def main() -> None:
                 if task_id in done:
                     skipped += 1
                     continue
-                task = _parse(chat([{"role": "user", "content": _INSTRUCTIONS.format(topic=topic, n=n)}],
-                                   temperature=0.7))
+                task, reason = None, ""
+                for _attempt in range(2):
+                    raw = chat([{"role": "user", "content": _INSTRUCTIONS.format(topic=topic, n=n)}],
+                               temperature=0.7)
+                    task, reason = _parse(raw)
+                    if task:
+                        break
                 if task is None:
                     failed += 1
-                    print(f"  x {task_id}: unusable reply, dropped")
+                    print(f"  x {task_id}: dropped ({reason})")
+                    with rejects.open("a") as rf:
+                        rf.write(json.dumps({"id": task_id, "reason": reason, "raw": raw[:4000]}) + "\n")
                     continue
                 task.update(id=task_id, topic=topic)
                 f.write(json.dumps(task) + "\n")
