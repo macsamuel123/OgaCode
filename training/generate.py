@@ -27,6 +27,8 @@ def _point_cli_at_teacher() -> None:
     os.environ["OGACODE_SERVER_URL"] = base.removesuffix("/v1")
     os.environ["OGACODE_TOKEN"] = os.environ["TEACHER_API_KEY"]
     os.environ["OGACODE_MODEL"] = os.environ.get("TEACHER_MODEL", "deepseek-chat")
+    # Fast edit-test loops can reuse a stale .pyc when a rewrite has the same size in the same second.
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
 
 def _tests_pass(workdir: Path) -> tuple[bool, str]:

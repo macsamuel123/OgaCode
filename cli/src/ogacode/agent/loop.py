@@ -1,4 +1,5 @@
 import json
+import re
 import platform
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -90,6 +91,18 @@ FINISHING
 
 
 _MAX_FAILED_TEST_RUNS = 6
+_MAX_IDENTICAL_CALLS = 3
+_PYTEST_FAILED = re.compile(r"\b\d+ (failed|errors?)\b")
+
+
+def _failure_content(result: ToolResult) -> str:
+    """The model needs the command's output (e.g. pytest's assertion details) to fix anything,
+    not just the exit code."""
+    output = (result.output or "").strip()
+    error = (result.error or "").strip()
+    if output and output not in error:
+        return f"ERROR: {error}\n\nOUTPUT:\n{output}"
+    return f"ERROR: {error or output}"
 
 _PLAN_SYSTEM = """\
 You are a senior software architect. Given a coding task, output a structured execution plan as JSON.
@@ -307,6 +320,7 @@ async def agent_loop(
 
     consecutive_failures = 0
     failed_test_runs = 0
+    repeat_counts: dict[str, int] = {}
     files_written: list[str] = []
 
     for i in range(max_iterations):
@@ -430,6 +444,23 @@ async def agent_loop(
             # Separate, larger budget so an agent that can't fix the code still stops eventually.
             is_test_run = fn_name == "test_runner" or (
                 fn_name == "bash" and "pytest" in str(kwargs.get("cmd", "")))
+            # On Windows, `a && b` is rewritten to `a; b`, so a failing pytest can still exit 0.
+            if is_test_run and result_tr.success and _PYTEST_FAILED.search(result_tr.output or ""):
+                result_tr = ToolResult(success=False, output=result_tr.output, error="Some tests failed.")
+
+            call_sig = f"{fn_name}:{json.dumps(kwargs, sort_keys=True)}"
+            repeat_counts[call_sig] = repeat_counts.get(call_sig, 0) + 1
+            if repeat_counts[call_sig] >= _MAX_IDENTICAL_CALLS:
+                failed = AgentResult(
+                    success=False,
+                    summary=f"Stopped: ran the same {fn_name} call {repeat_counts[call_sig]} times without progress.",
+                    error=result_tr.error,
+                    steps_taken=i + 1,
+                    files_written=files_written,
+                )
+                bus.emit(STOP, success=False, summary=failed.summary, steps=i + 1, files=files_written)
+                return failed
+
             if result_tr.success:
                 consecutive_failures = 0
             elif is_test_run:
@@ -462,7 +493,7 @@ async def agent_loop(
             tool_results.append({
                 "role": "tool",
                 "tool_call_id": tc["id"],
-                "content": result_tr.output if result_tr.success else f"ERROR: {result_tr.error}",
+                "content": result_tr.output if result_tr.success else _failure_content(result_tr),
             })
 
         messages.extend(tool_results)
