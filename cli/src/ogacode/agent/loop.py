@@ -234,6 +234,7 @@ async def agent_loop(
     use_supervisor: bool = True,
     max_iterations: int = 200,
     plan_steps: list[str] | None = None,
+    transcript: list[dict] | None = None,
 ) -> AgentResult:
     """
     Plan -> Act -> Observe -> Correct loop.
@@ -293,6 +294,14 @@ async def agent_loop(
         {"role": "system", "content": _SYSTEM},
         {"role": "user", "content": "\n\n".join(user_parts)},
     ]
+
+    if transcript is not None:
+        transcript.clear()
+        messages = transcript
+        messages.extend([
+            {"role": "system", "content": _SYSTEM},
+            {"role": "user", "content": "\n\n".join(user_parts)},
+        ])
 
     consecutive_failures = 0
     files_written: list[str] = []

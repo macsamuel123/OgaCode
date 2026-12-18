@@ -1,0 +1,32 @@
+# One short topic per line. The teacher model expands each into a full task with tests.
+# Lines starting with # are ignored. Add your own topics freely.
+tool-calling agent loop with a fake LLM that stops on a final answer
+retry wrapper with exponential backoff for flaky tool calls
+max-step guard that stops an agent stuck in a loop
+ReAct-style parser for Thought / Action / Observation text
+JSON tool-call validator against a simple schema
+tool registry that registers and dispatches tools by name
+difficulty router that sends easy tasks to a small model and hard ones to a big model
+task planner that splits a goal into ordered sub-steps with dependencies
+dependency-aware step scheduler (topological order)
+escalation to a stronger model after two failures on the same step
+conversation memory with a token budget that drops oldest turns
+summarizing memory that compresses old turns into a summary slot
+key-value scratchpad memory shared between agent steps
+checkpoint and resume for a long-running agent task
+human-in-the-loop approval gate for risky tool calls
+sandboxed command runner that blocks dangerous commands
+cost tracker that tallies tokens and price per model
+rate limiter for API calls with a sliding window
+response cache keyed by normalized prompt
+verifier step that checks an answer against expected output before accepting it
+supervisor that reviews a worker's output and requests a fix
+multi-agent hand-off between a planner, a coder and a reviewer
+event bus that lets listeners observe agent actions
+state machine for an agent with idle, planning, acting, done and failed states
+parallel execution of independent sub-tasks with asyncio
+timeout wrapper that cancels slow tool calls
+structured output extractor that repairs slightly broken JSON
+web-search tool stub with result ranking and deduplication
+file-editing tool that replaces a unique snippet and fails on ambiguity
+evaluation harness that runs an agent over test cases and reports pass rate
