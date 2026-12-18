@@ -89,6 +89,8 @@ FINISHING
 """
 
 
+_MAX_FAILED_TEST_RUNS = 6
+
 _PLAN_SYSTEM = """\
 You are a senior software architect. Given a coding task, output a structured execution plan as JSON.
 
@@ -304,6 +306,7 @@ async def agent_loop(
         ])
 
     consecutive_failures = 0
+    failed_test_runs = 0
     files_written: list[str] = []
 
     for i in range(max_iterations):
@@ -423,8 +426,24 @@ async def agent_loop(
                      output=result_tr.output[:500], error=result_tr.error,
                      diff=_diff_data)
 
+            # A failing test run is feedback, not a broken tool: it must not end the fix loop.
+            # Separate, larger budget so an agent that can't fix the code still stops eventually.
+            is_test_run = fn_name == "test_runner" or (
+                fn_name == "bash" and "pytest" in str(kwargs.get("cmd", "")))
             if result_tr.success:
                 consecutive_failures = 0
+            elif is_test_run:
+                failed_test_runs += 1
+                if failed_test_runs >= _MAX_FAILED_TEST_RUNS:
+                    failed = AgentResult(
+                        success=False,
+                        summary=f"Tests still failing after {failed_test_runs} attempts.",
+                        error=result_tr.error,
+                        steps_taken=i + 1,
+                        files_written=files_written,
+                    )
+                    bus.emit(STOP, success=False, summary=failed.summary, steps=i + 1, files=files_written)
+                    return failed
             else:
                 consecutive_failures += 1
                 err_preview = (result_tr.error or "no output")[:120]
