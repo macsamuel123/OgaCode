@@ -55,7 +55,7 @@ async def call_llm(
         on_provider("ogacode")
 
     payload: dict = {
-        "model": "deepseek-chat",
+        "model": os.getenv("OGACODE_MODEL", "deepseek-chat"),
         "messages": messages,
         "temperature": 0.1,
     }

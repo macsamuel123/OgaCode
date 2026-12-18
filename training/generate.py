@@ -1,0 +1,101 @@
+"""
+Step 2: run Genja's own agent loop on every task with the teacher model,
+run the task's tests, and keep only the runs whose tests pass.
+
+Each kept run is saved as one training example in OpenAI chat format
+(messages + tools), ready for fine-tuning a Qwen model later.
+
+Usage: python training/generate.py [--tasks training/data/tasks.jsonl] [--limit 10]
+"""
+import argparse
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).parent
+sys.path.insert(0, str(HERE.parent / "cli" / "src"))
+
+
+def _point_cli_at_teacher() -> None:
+    """The CLI router speaks OpenAI format, so it can call the teacher directly with no server."""
+    base = os.environ.get("TEACHER_BASE_URL", "https://api.deepseek.com/v1").rstrip("/")
+    os.environ["OGACODE_SERVER_URL"] = base.removesuffix("/v1")
+    os.environ["OGACODE_TOKEN"] = os.environ["TEACHER_API_KEY"]
+    os.environ["OGACODE_MODEL"] = os.environ.get("TEACHER_MODEL", "deepseek-chat")
+
+
+def _tests_pass(workdir: Path) -> tuple[bool, str]:
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_solution.py"],
+        cwd=workdir, capture_output=True, text=True, timeout=120,
+    )
+    return proc.returncode == 0, proc.stdout[-400:]
+
+
+async def _run_one(task: dict, max_steps: int) -> dict:
+    from ogacode.agent.loop import _make_tools, agent_loop
+
+    with tempfile.TemporaryDirectory(prefix=f"genja-{task['id']}-") as tmp:
+        workdir = Path(tmp)
+        (workdir / "test_solution.py").write_text(task["test_code"])
+        prompt = (f"{task['prompt']}\n\nWrite your solution in solution.py. "
+                  "Tests are in test_solution.py; make them pass and do not edit them.")
+        transcript: list[dict] = []
+        started = time.time()
+        try:
+            result = await agent_loop(prompt, workdir, use_supervisor=False,
+                                      max_iterations=max_steps, transcript=transcript)
+            agent_ok = result.success
+        except Exception as exc:
+            agent_ok, result = False, None
+            print(f"    agent crashed: {exc}")
+        # The test file is restored before grading so an agent can't pass by weakening the tests.
+        (workdir / "test_solution.py").write_text(task["test_code"])
+        passed, tail = _tests_pass(workdir) if (workdir / "solution.py").exists() else (False, "no solution.py")
+        tools = [t.to_openai_schema() for t in _make_tools(workdir)]
+        return {
+            "id": task["id"], "difficulty": task.get("difficulty"), "agent_ok": agent_ok,
+            "passed": passed, "steps": result.steps_taken if result else 0,
+            "seconds": round(time.time() - started, 1), "test_tail": tail,
+            "messages": transcript, "tools": tools,
+        }
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--tasks", default=str(HERE / "data" / "tasks.jsonl"))
+    ap.add_argument("--out", default=str(HERE / "data" / "traces.jsonl"))
+    ap.add_argument("--log", default=str(HERE / "data" / "runs.jsonl"))
+    ap.add_argument("--limit", type=int, default=0, help="only run the first N new tasks")
+    ap.add_argument("--max-steps", type=int, default=60)
+    args = ap.parse_args()
+
+    _point_cli_at_teacher()
+    tasks = [json.loads(l) for l in Path(args.tasks).read_text().splitlines() if l.strip()]
+    log = Path(args.log)
+    seen = {json.loads(l)["id"] for l in log.read_text().splitlines()} if log.exists() else set()
+    todo = [t for t in tasks if t["id"] not in seen]
+    if args.limit:
+        todo = todo[: args.limit]
+
+    kept = 0
+    for i, task in enumerate(todo, 1):
+        print(f"[{i}/{len(todo)}] {task['id']} ({task.get('difficulty')}) {task['topic']}")
+        run = asyncio.run(_run_one(task, args.max_steps))
+        print(f"    {'PASS' if run['passed'] else 'fail'} in {run['steps']} steps, {run['seconds']}s")
+        with log.open("a") as f:
+            f.write(json.dumps({k: v for k, v in run.items() if k not in ("messages", "tools")}) + "\n")
+        if run["passed"]:
+            kept += 1
+            with Path(args.out).open("a") as f:
+                f.write(json.dumps({"id": run["id"], "messages": run["messages"], "tools": run["tools"]}) + "\n")
+    print(f"kept {kept}/{len(todo)} passing runs -> {args.out}")
+
+
+if __name__ == "__main__":
+    main()

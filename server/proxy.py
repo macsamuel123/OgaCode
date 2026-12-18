@@ -56,6 +56,7 @@ async def health() -> dict:
         "status": "ok",
         "deepseek": bool(os.getenv("DEEPSEEK_API_KEY")),
         "groq": bool(os.getenv("GROQ_API_KEY")),
+        "primary_model": os.getenv("LLM_MODEL") if os.getenv("LLM_BASE_URL") else None,
     }
 
 
@@ -78,8 +79,17 @@ async def openai_proxy(request: Request):
 
     deepseek_key = os.getenv("DEEPSEEK_API_KEY")
     groq_key = os.getenv("GROQ_API_KEY")
+    primary_url = os.getenv("LLM_BASE_URL", "").rstrip("/")
+    primary_key = os.getenv("LLM_API_KEY")
+    primary_model = os.getenv("LLM_MODEL")
 
-    if deepseek_key:
+    # Any OpenAI-compatible provider (e.g. Qwen on OpenRouter) takes priority when configured.
+    # Clients keep sending "deepseek-chat"; the server decides which model actually answers.
+    if primary_url and primary_key and primary_model:
+        target = f"{primary_url}/chat/completions"
+        api_key = primary_key
+        body["model"] = primary_model
+    elif deepseek_key:
         target = "https://api.deepseek.com/v1/chat/completions"
         api_key = deepseek_key
     elif groq_key:
