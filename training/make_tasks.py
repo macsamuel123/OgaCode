@@ -9,6 +9,9 @@ Usage: python training/make_tasks.py [--per-topic 3] [--out training/data/tasks.
 import argparse
 import ast
 import json
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 from _llm import chat
@@ -28,9 +31,29 @@ Write ONE self-contained Python task. Rules:
 - Tests use pytest, import from solution, and are deterministic. 4 to 8 tests, including edge cases.
 - Difficulty: one of easy, medium, hard.
 
+- Also write a correct reference solution. It is used only to check your tests, never shown to anyone.
+
 Reply with ONLY a JSON object, no markdown:
-{{"difficulty": "easy|medium|hard", "prompt": "<task description>", "test_code": "<full contents of test_solution.py>"}}
+{{"difficulty": "easy|medium|hard", "prompt": "<task description>", "test_code": "<full contents of test_solution.py>", "reference_solution": "<full contents of solution.py>"}}
 """
+
+
+def _tests_pass_on_reference(task: dict) -> tuple[bool, str]:
+    """A task is only usable if its own tests pass on a correct solution; otherwise the tests are broken."""
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "solution.py").write_text(task["reference_solution"], encoding="utf-8")
+        (Path(tmp) / "test_solution.py").write_text(task["test_code"], encoding="utf-8")
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_solution.py"],
+                cwd=tmp, capture_output=True, text=True, timeout=60,
+            )
+        except subprocess.TimeoutExpired:
+            return False, "tests timed out on the reference solution"
+    if proc.returncode != 0:
+        last = (proc.stdout.strip().splitlines() or ["?"])[-1]
+        return False, f"tests fail on the reference solution ({last})"
+    return True, ""
 
 
 def _parse(raw: str) -> tuple[dict | None, str]:
@@ -42,8 +65,8 @@ def _parse(raw: str) -> tuple[dict | None, str]:
         task = json.loads(raw[start:end + 1], strict=False)
     except json.JSONDecodeError as exc:
         return None, f"bad JSON: {exc}"
-    if not isinstance(task, dict) or not all(k in task for k in ("prompt", "test_code")):
-        return None, "missing prompt or test_code"
+    if not isinstance(task, dict) or not all(k in task for k in ("prompt", "test_code", "reference_solution")):
+        return None, "missing prompt, test_code or reference_solution"
     try:
         ast.parse(task["test_code"])
     except SyntaxError as exc:
@@ -81,7 +104,10 @@ def main() -> None:
                                temperature=0.7)
                     task, reason = _parse(raw)
                     if task:
-                        break
+                        ok, reason = _tests_pass_on_reference(task)
+                        if ok:
+                            break
+                        task = None
                 if task is None:
                     failed += 1
                     print(f"  x {task_id}: dropped ({reason})")

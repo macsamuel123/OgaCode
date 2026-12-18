@@ -19,6 +19,8 @@ python training/generate.py                     # then the rest
 ```
 
 - `data/runs.jsonl` logs every run (pass or fail, steps, time).
+- `make_tasks.py` also asks for a reference solution and drops any task whose tests fail on it
+  (broken tests); reasons go to `data/rejects.jsonl`.
 - `data/traces.jsonl` keeps only runs whose tests passed: chat messages + tool schemas,
   the format most fine-tuning services accept.
 - Both scripts resume where they stopped, so a power cut or Ctrl-C loses at most one task.
