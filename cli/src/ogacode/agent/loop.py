@@ -139,6 +139,10 @@ Rules:
 - Files must be specific (models.py, not 'the model file')
 - Verification must be a runnable command (pytest, python -c, curl, npm test, etc.)
 - Components build on each other — list their dependencies
+
+If PROJECT NOTES are given, they come from actually looking at the project: plan around the real
+files, follow the existing patterns, and use the project's real test command for verification.
+If the notes say the project is empty, plan it from scratch.
 """
 
 
@@ -173,6 +177,7 @@ class Plan:
     components: list[PlanComponent] = field(default_factory=list)
     step_details: list[PlanStepDetail] = field(default_factory=list)
     is_default: bool = False
+    notes: str = ""  # findings from the read-only exploration that preceded the plan
 
 
 def _make_tools(cwd: Path) -> list[Tool]:
@@ -193,11 +198,22 @@ def _get_default_plan(task: str) -> Plan:
     )
 
 
-async def create_plan(task: str) -> Plan:
-    """Ask the LLM to break the task into structured components and steps."""
+async def create_plan(task: str, cwd: Path | None = None) -> Plan:
+    """Break the task into components and steps. With a project directory, look around first
+    (read-only) so the plan names real files and the real test command instead of guessing."""
+    notes = ""
+    if cwd is not None:
+        try:
+            from ogacode.agent.explore import explore
+            notes = await explore(task, cwd)
+        except Exception:
+            notes = ""
+    user = f"Task: {task}"
+    if notes:
+        user = f"PROJECT NOTES (from read-only exploration):\n{notes}\n\n{user}"
     resp = await call_llm([
         {"role": "system", "content": _PLAN_SYSTEM},
-        {"role": "user", "content": f"Task: {task}"},
+        {"role": "user", "content": user},
     ])
     raw = (resp["choices"][0]["message"].get("content") or "{}").strip()
     raw = raw.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
@@ -227,17 +243,35 @@ async def create_plan(task: str) -> Plan:
             summary=data.get("summary", task),
             components=components,
             step_details=step_details,
+            notes=notes,
         )
     except json.JSONDecodeError:
-        return _get_default_plan(task)
+        fallback = _get_default_plan(task)
+        fallback.notes = notes
+        return fallback
 
 
-async def create_plan_with_fallback(task: str) -> Plan:
+async def create_plan_with_fallback(task: str, cwd: Path | None = None) -> Plan:
     """Always returns a plan — falls back to generic steps if LLM call fails."""
     try:
-        return await create_plan(task)
+        return await create_plan(task, cwd)
     except Exception:
         return _get_default_plan(task)
+
+
+def _format_plan(plan: Plan) -> str:
+    """The approved plan and what exploration found, so the build phase follows the plan
+    and doesn't re-read files it already knows about."""
+    lines = ["=== APPROVED PLAN (follow it; adjust only if reality differs) ===", plan.summary]
+    details = plan.step_details or [PlanStepDetail(action=s, files=[], verification="") for s in plan.steps]
+    for n, step in enumerate(details, 1):
+        extra = f" [files: {', '.join(step.files)}]" if step.files else ""
+        check = f" -> verify: {step.verification}" if step.verification else ""
+        lines.append(f"{n}. {step.action}{extra}{check}")
+    if plan.notes:
+        lines += ["", "PROJECT NOTES (already explored — no need to re-read for these facts):", plan.notes]
+    lines.append("=== END PLAN ===")
+    return "\n".join(lines)
 
 
 async def agent_loop(
@@ -250,6 +284,7 @@ async def agent_loop(
     max_iterations: int = 200,
     plan_steps: list[str] | None = None,
     transcript: list[dict] | None = None,
+    plan: Plan | None = None,
 ) -> AgentResult:
     """
     Plan -> Act -> Observe -> Correct loop.
@@ -261,6 +296,8 @@ async def agent_loop(
         bus = EventBus()
 
     tracer = Tracer(task, cwd)
+    if plan is not None and not plan_steps:
+        plan_steps = plan.steps
     if plan_steps:
         tracer.set_plan(plan_steps)
     tracer.attach(bus)
@@ -303,6 +340,8 @@ async def agent_loop(
         user_parts.append(rag_context)
     if mem_snippet:
         user_parts.append(mem_snippet)
+    if plan is not None:
+        user_parts.append(_format_plan(plan))
     user_parts.append(f"Task: {task}\nProject directory: {cwd}")
 
     messages: list[dict] = [
