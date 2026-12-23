@@ -30,3 +30,14 @@ structured output extractor that repairs slightly broken JSON
 web-search tool stub with result ranking and deduplication
 file-editing tool that replaces a unique snippet and fails on ambiguity
 evaluation harness that runs an agent over test cases and reports pass rate
+# System design (from Designing Data-Intensive Applications ideas)
+wallet withdrawal that stays correct when two withdrawals run at the same time (transactions, no negative balance)
+payment webhook handler that never charges or credits twice when the same event arrives again (idempotency)
+background job queue with a worker, retries and a dead-letter list for jobs that keep failing
+choose and add the right index so a slow lookup by email becomes fast, measured with a query plan
+message format that stays backward compatible so old and new versions can read each other's messages
+read-through cache with expiry and invalidation when the underlying record changes
+ticket booking that never sells the same seat twice under concurrent requests
+append-only event log with replay to rebuild current state after a crash (write-ahead log idea)
+rate-limited outbound API client that queues requests instead of dropping them when the other side is slow
+data migration that adds a column without breaking the version of the app still running
