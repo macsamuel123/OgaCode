@@ -1,0 +1,43 @@
+# One short topic per line. The teacher model expands each into a full task with tests.
+# Lines starting with # are ignored. Add your own topics freely.
+tool-calling agent loop with a fake LLM that stops on a final answer
+retry wrapper with exponential backoff for flaky tool calls
+max-step guard that stops an agent stuck in a loop
+ReAct-style parser for Thought / Action / Observation text
+JSON tool-call validator against a simple schema
+tool registry that registers and dispatches tools by name
+difficulty router that sends easy tasks to a small model and hard ones to a big model
+task planner that splits a goal into ordered sub-steps with dependencies
+dependency-aware step scheduler (topological order)
+escalation to a stronger model after two failures on the same step
+conversation memory with a token budget that drops oldest turns
+summarizing memory that compresses old turns into a summary slot
+key-value scratchpad memory shared between agent steps
+checkpoint and resume for a long-running agent task
+human-in-the-loop approval gate for risky tool calls
+sandboxed command runner that blocks dangerous commands
+cost tracker that tallies tokens and price per model
+rate limiter for API calls with a sliding window
+response cache keyed by normalized prompt
+verifier step that checks an answer against expected output before accepting it
+supervisor that reviews a worker's output and requests a fix
+multi-agent hand-off between a planner, a coder and a reviewer
+event bus that lets listeners observe agent actions
+state machine for an agent with idle, planning, acting, done and failed states
+parallel execution of independent sub-tasks with asyncio
+timeout wrapper that cancels slow tool calls
+structured output extractor that repairs slightly broken JSON
+web-search tool stub with result ranking and deduplication
+file-editing tool that replaces a unique snippet and fails on ambiguity
+evaluation harness that runs an agent over test cases and reports pass rate
+# System design (from Designing Data-Intensive Applications ideas)
+wallet withdrawal that stays correct when two withdrawals run at the same time (transactions, no negative balance)
+payment webhook handler that never charges or credits twice when the same event arrives again (idempotency)
+background job queue with a worker, retries and a dead-letter list for jobs that keep failing
+choose and add the right index so a slow lookup by email becomes fast, measured with a query plan
+message format that stays backward compatible so old and new versions can read each other's messages
+read-through cache with expiry and invalidation when the underlying record changes
+ticket booking that never sells the same seat twice under concurrent requests
+append-only event log with replay to rebuild current state after a crash (write-ahead log idea)
+rate-limited outbound API client that queues requests instead of dropping them when the other side is slow
+data migration that adds a column without breaking the version of the app still running
