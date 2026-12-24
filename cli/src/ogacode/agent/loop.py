@@ -153,6 +153,7 @@ class AgentResult:
     error: str = ""
     steps_taken: int = 0
     files_written: list[str] = field(default_factory=list)
+    usage: dict = field(default_factory=dict)  # tokens, data and estimated cost of this run
 
 
 @dataclass
@@ -178,6 +179,7 @@ class Plan:
     step_details: list[PlanStepDetail] = field(default_factory=list)
     is_default: bool = False
     notes: str = ""  # findings from the read-only exploration that preceded the plan
+    usage: dict = field(default_factory=dict)  # what exploring + planning cost
 
 
 def _make_tools(cwd: Path) -> list[Tool]:
@@ -199,6 +201,15 @@ def _get_default_plan(task: str) -> Plan:
 
 
 async def create_plan(task: str, cwd: Path | None = None) -> Plan:
+    """Plan the task and attach what planning cost (exploration included)."""
+    from ogacode.usage import metering
+    with metering() as meter:
+        plan = await _create_plan(task, cwd)
+    plan.usage = meter.to_dict()
+    return plan
+
+
+async def _create_plan(task: str, cwd: Path | None = None) -> Plan:
     """Break the task into components and steps. With a project directory, look around first
     (read-only) so the plan names real files and the real test command instead of guessing."""
     notes = ""
@@ -274,7 +285,16 @@ def _format_plan(plan: Plan) -> str:
     return "\n".join(lines)
 
 
-async def agent_loop(
+async def agent_loop(task: str, cwd: Path, **kwargs) -> AgentResult:
+    """Run the agent and attach what it cost: tokens, bytes over the network, estimated USD."""
+    from ogacode.usage import metering
+    with metering() as meter:
+        result = await _agent_loop(task, cwd, **kwargs)
+    result.usage = meter.to_dict()
+    return result
+
+
+async def _agent_loop(
     task: str,
     cwd: Path,
     *,

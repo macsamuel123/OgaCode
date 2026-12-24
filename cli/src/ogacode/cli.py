@@ -141,6 +141,8 @@ def main() -> None:
                     "msg": result.summary,
                     "success": result.success,
                     "files": result.files_written,
+                    "usage": result.usage,
+                    "plan_usage": p.usage,
                 }), flush=True)
                 return
 
@@ -174,6 +176,21 @@ def _print_help() -> None:
     console.print("  [cyan]ogacode memory clear[/]               Wipe all memory for this project")
     console.print("  [cyan]ogacode rag status[/]                 Show RAG index stats for this project\n")
     console.print("Flags: --stream  --json  --offline  --plan  --version")
+
+
+def _print_usage(usage: dict, plan_usage: dict | None = None) -> None:
+    """One line on what the task cost, so data and money spent are never a surprise."""
+    if not usage:
+        return
+    total = dict(usage)
+    if plan_usage:
+        for key in ("calls", "prompt_tokens", "completion_tokens", "cached_tokens", "bytes_sent",
+                    "bytes_received", "cost_usd"):
+            total[key] = total.get(key, 0) + plan_usage.get(key, 0)
+    kb = (total["bytes_sent"] + total["bytes_received"]) / 1024
+    console.print(f"  [dim]{total['calls']} model calls · {total['prompt_tokens']:,} in / "
+                  f"{total['completion_tokens']:,} out tokens · ~{kb:,.0f} KB data · "
+                  f"~${total['cost_usd']:.4f}[/]")
 
 
 async def _run(prompt: str, cwd: Path, *, stream: bool, json_output: bool,
@@ -211,9 +228,11 @@ async def _run(prompt: str, cwd: Path, *, stream: bool, json_output: bool,
                 "msg": result.summary,
                 "success": result.success,
                 "files": result.files_written,
+                "usage": result.usage,
             }), flush=True)
         elif result.success:
             console.print(f"\n[bold green]✓[/] [green]Done:[/] {result.summary}")
+            _print_usage(result.usage, plan.usage if plan_mode else None)
             for f in result.files_written:
                 console.print(f"  [dim cyan]↳[/] [dim]{f}[/]")
         else:
