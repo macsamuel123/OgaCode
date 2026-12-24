@@ -11,6 +11,7 @@ from ogacode.agent.events import (
 from ogacode.agent.supervisor import review as supervisor_review
 from ogacode import memory as project_memory
 from ogacode import rag as code_rag
+from ogacode.agent.context import compact_for_model
 from ogacode.providers.router import AllProvidersFailedError, call_llm
 from ogacode.tools.bash_exec import BashExecTool
 from ogacode.tools.base import Tool, ToolResult
@@ -386,8 +387,10 @@ async def _agent_loop(
         bus.emit(THINKING, step=i + 1)
 
         try:
+            # The model gets a compacted copy; `messages` keeps the full history for
+            # checkpoints and training traces.
             response = await call_llm(
-                messages, tools=schemas,
+                compact_for_model(messages), tools=schemas,
                 on_provider=lambda p: bus.emit(PROVIDER, name=p),
             )
         except AllProvidersFailedError as exc:
