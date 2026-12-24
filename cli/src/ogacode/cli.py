@@ -90,7 +90,7 @@ def main() -> None:
             if '--plan-only' in args:
                 import dataclasses
                 from ogacode.agent.loop import create_plan_with_fallback
-                p = asyncio.run(create_plan_with_fallback(task))
+                p = asyncio.run(create_plan_with_fallback(task, Path.cwd()))
                 print(json.dumps({
                     "type": "plan",
                     "summary": p.summary,
@@ -98,6 +98,7 @@ def main() -> None:
                     "components": [dataclasses.asdict(c) for c in p.components],
                     "step_details": [dataclasses.asdict(s) for s in p.step_details],
                     "is_default": p.is_default,
+                    "notes": p.notes,
                 }), flush=True)
                 return
 
@@ -108,7 +109,7 @@ def main() -> None:
                 from ogacode.agent.listeners import make_audit_listener, make_console_listener
                 from ogacode.agent.loop import agent_loop, create_plan
 
-                p = asyncio.run(create_plan(task))
+                p = asyncio.run(create_plan(task, Path.cwd()))
                 print(json.dumps({
                     "type": "plan",
                     "summary": p.summary,
@@ -134,7 +135,7 @@ def main() -> None:
                 bus.on_any(make_audit_listener())
                 bus.on_any(make_console_listener(console, as_json=True))
 
-                result = asyncio.run(agent_loop(task=task, cwd=Path.cwd(), bus=bus))
+                result = asyncio.run(agent_loop(task=task, cwd=Path.cwd(), bus=bus, plan=p))
                 print(json.dumps({
                     "type": "complete",
                     "msg": result.summary,
@@ -183,8 +184,8 @@ async def _run(prompt: str, cwd: Path, *, stream: bool, json_output: bool,
 
     if plan_mode:
         console.print(Panel(f"[bold cyan]OgaCode Plan[/] -- {prompt}", border_style="cyan", padding=(0, 1)))
-        console.print("  [dim]Generating plan...[/]")
-        plan = await create_plan(prompt)
+        console.print("  [dim]Looking at the project (read-only), then planning...[/]")
+        plan = await create_plan(prompt, cwd)
         console.print(f"\n  [bold]{plan.summary}[/]\n")
         for i, step in enumerate(plan.steps, 1):
             console.print(f"  {i}. {step}")
@@ -201,7 +202,8 @@ async def _run(prompt: str, cwd: Path, *, stream: bool, json_output: bool,
         console.print(Panel(f"[bold cyan]OgaCode[/] -- {prompt}", border_style="cyan", padding=(0, 1)))
 
     try:
-        result = await agent_loop(task=prompt, cwd=cwd, bus=bus, offline=offline)
+        result = await agent_loop(task=prompt, cwd=cwd, bus=bus, offline=offline,
+                                  plan=plan if plan_mode else None)
 
         if stream or json_output:
             print(json.dumps({
