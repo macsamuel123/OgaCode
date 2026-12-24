@@ -6,6 +6,7 @@ This is the entry point for Railway — keeps imports minimal to avoid crash loo
 import asyncio
 import hashlib
 import hmac
+import json
 import os
 from collections import defaultdict
 print(f"[OgaCode] PORT env var = {os.getenv('PORT', 'NOT SET')}", flush=True)
@@ -138,7 +139,9 @@ async def openai_proxy(request: Request):
 
     async with httpx.AsyncClient(timeout=90.0) as client:
         resp = await client.post(target, json=body, headers=headers)
-    return JSONResponse(content=resp.json(), status_code=resp.status_code)
+    data = resp.json()
+    _record_usage(body.get("model", ""), data.get("usage") if isinstance(data, dict) else None)
+    return JSONResponse(content=data, status_code=resp.status_code)
 
 
 @app.post("/v1/vision")
@@ -213,6 +216,24 @@ async def paystack_webhook(request: Request) -> dict:
 # ── Opt-in telemetry (in-memory, resets on restart) ──────────────────────────
 
 _telemetry: dict = defaultdict(int)
+
+
+def _record_usage(model: str, usage: dict | None) -> None:
+    """Running token totals per model (shown at /telemetry/summary) plus one log line per call,
+    so the real cost per request is visible in production logs."""
+    _telemetry["llm_requests"] += 1
+    if not usage:
+        _telemetry["llm_requests_without_usage"] += 1
+        return
+    prompt = int(usage.get("prompt_tokens") or 0)
+    completion = int(usage.get("completion_tokens") or 0)
+    cached = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+                 or usage.get("prompt_cache_hit_tokens") or 0)
+    _telemetry[f"tokens_in:{model}"] += prompt
+    _telemetry[f"tokens_out:{model}"] += completion
+    _telemetry[f"tokens_cached:{model}"] += cached
+    print(json.dumps({"event": "llm_usage", "model": model, "prompt_tokens": prompt,
+                      "completion_tokens": completion, "cached_tokens": cached}), flush=True)
 
 @app.post("/telemetry")
 async def record_telemetry(request: Request) -> dict:

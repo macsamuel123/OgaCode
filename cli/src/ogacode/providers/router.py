@@ -4,6 +4,8 @@ import os
 
 import httpx
 
+from ogacode.usage import record
+
 from ogacode.cache import get_cached, set_cached
 
 
@@ -99,6 +101,8 @@ async def call_llm(
                 raise AllProvidersFailedError(f"Server error {resp.status_code}: {resp.text[:200]}")
 
             result = resp.json()
+            record(result.get("usage"), bytes_sent=len(json.dumps(payload).encode()),
+                   bytes_received=len(resp.content))
 
             if cache_prompt:
                 content = result["choices"][0]["message"].get("content", "")

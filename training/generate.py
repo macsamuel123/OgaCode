@@ -68,6 +68,7 @@ async def _run_one(task: dict, max_steps: int) -> dict:
         return {
             "id": task["id"], "difficulty": task.get("difficulty"), "agent_ok": agent_ok,
             "tools_used": tools_used,
+            "usage": result.usage if result else {},
             "agent_error": (result.error or result.summary)[:300] if result and not passed else "",
             "passed": passed, "steps": result.steps_taken if result else 0,
             "seconds": round(time.time() - started, 1), "test_tail": tail,
@@ -101,13 +102,22 @@ def main() -> None:
     if args.limit:
         todo = todo[: args.limit]
 
+    from ogacode.usage import Usage
+    totals, passed_cost = Usage(), []
     kept = 0
     for i, task in enumerate(todo, 1):
         print(f"[{i}/{len(todo)}] {task['id']} ({task.get('difficulty')}) {task['topic']}")
         run = asyncio.run(_run_one(task, args.max_steps))
         ran_tests = "test_runner" in run["tools_used"] or any(
             "pytest" in json.dumps(m.get("tool_calls") or "") for m in run["messages"])
+        u = run["usage"] or {}
+        if u:
+            totals.merge(Usage(**{k: v for k, v in u.items() if k != "cost_usd"}))
+            if run["passed"]:
+                passed_cost.append(u.get("cost_usd", 0))
         print(f"    {'PASS' if run['passed'] else 'fail'} in {run['steps']} steps, {run['seconds']}s"
+              f", {u.get('prompt_tokens', 0):,} in / {u.get('completion_tokens', 0):,} out tokens"
+              f", ~${u.get('cost_usd', 0):.4f}"
               f"{'' if ran_tests else '  (never ran the tests)'}")
         if run["steps"] == 0 and run["agent_error"]:
             print(f"    model call failed: {run['agent_error']}")
@@ -121,6 +131,13 @@ def main() -> None:
             with Path(args.out).open("a") as f:
                 f.write(json.dumps({"id": run["id"], "messages": run["messages"], "tools": run["tools"]}) + "\n")
     print(f"kept {kept}/{len(todo)} passing runs -> {args.out}")
+    if totals.calls:
+        avg = sum(passed_cost) / len(passed_cost) if passed_cost else 0
+        print(f"tokens: {totals.prompt_tokens:,} in ({totals.cached_tokens:,} cached) / "
+              f"{totals.completion_tokens:,} out · est. ${totals.cost_usd:.4f} total"
+              f" · ${avg:.4f} per passing task (prices: OGACODE_PRICE_IN/OUT/CACHED)")
+        if totals.calls_without_usage:
+            print(f"note: {totals.calls_without_usage} calls reported no token counts, so cost is an undercount")
 
 
 if __name__ == "__main__":
