@@ -1,12 +1,15 @@
-# WARNING: This is NOT a security sandbox. The banned list prevents accidents,
-# not attacks. Do not run on sensitive machines without additional containerization.
+# Commands run inside Linux isolation when available (see ogacode/sandbox.py: bubblewrap
+# on Linux, WSL on Windows). The banned list below stays as a second layer, and is the
+# only protection when no sandbox backend works on the machine.
 
+import os
 import platform
 import re
 import subprocess
 from pathlib import Path
 from typing import Any
 
+from ogacode import sandbox
 from ogacode.tools.base import Tool, ToolResult
 
 _IS_WINDOWS = platform.system() == "Windows"
@@ -66,10 +69,17 @@ class BashExecTool(Tool):
             return ToolResult(success=False, output="", error="Cannot navigate outside the project directory.")
 
         try:
-            if _IS_WINDOWS:
+            backend = sandbox.select_backend()
+            if backend == "bwrap":
+                run_cmd: list | str = sandbox.bwrap_argv(cmd, self._cwd)
+                use_shell = False
+            elif backend == "wsl":
+                run_cmd = sandbox.wsl_argv(cmd, self._cwd)
+                use_shell = False
+            elif _IS_WINDOWS:
                 # PS 5.1 doesn't support &&; replace with ; so chained commands work
                 cmd = cmd.replace(" && ", "; ").replace("&&", "; ")
-                run_cmd: list | str = ["powershell", "-NonInteractive", "-Command", cmd]
+                run_cmd = ["powershell", "-NonInteractive", "-Command", cmd]
                 use_shell = False
             else:
                 run_cmd = cmd
@@ -83,6 +93,15 @@ class BashExecTool(Tool):
                 text=True,
                 timeout=30,
             )
+            if backend == "bwrap" and proc.returncode != 0 and \
+                    sandbox.looks_like_sandbox_setup_failure(proc.stderr):
+                # The sandbox itself couldn't start on this machine: say so once, run unsandboxed.
+                setup_error = proc.stderr.strip()[:120]
+                os.environ["OGACODE_SANDBOX"] = "off"
+                proc = subprocess.run(cmd, shell=True, cwd=str(self._cwd),
+                                      capture_output=True, text=True, timeout=30)
+                proc.stderr = (f"[sandbox unavailable here ({setup_error}); "
+                               "running with the blocklist only]\n") + proc.stderr
             output = (proc.stdout + proc.stderr).strip()
             if proc.returncode != 0:
                 return ToolResult(success=False, output=output[:4000],
