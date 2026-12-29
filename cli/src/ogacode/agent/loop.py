@@ -12,6 +12,7 @@ from ogacode.agent.supervisor import review as supervisor_review
 from ogacode import memory as project_memory
 from ogacode import rag as code_rag
 from ogacode.agent.context import compact_for_model
+from ogacode.agent.design import format_decisions, money_safety_issue, parse_decisions
 from ogacode.providers.router import AllProvidersFailedError, call_llm
 from ogacode.tools.bash_exec import BashExecTool
 from ogacode.tools.base import Tool, ToolResult
@@ -82,6 +83,23 @@ VERIFYING (never claim success you have not seen)
 - Static pages (HTML/CSS/JS with no build step): confirm the files exist and contain what you
   intended. Do not start servers or open browsers.
 
+DESIGN CHOICES
+- Start simple: one app, one database. Add caches, queues, extra servers or separate services only
+  when the task actually needs them.
+- Data with relationships, or money/tickets/stock that must always be exact: a SQL database
+  (SQLite for local or single-user, Postgres for multi-user production). Self-contained records
+  that just need to scale: a document store is fine.
+- Add database indexes on the columns you look things up by, not on everything.
+- If the task needs one of these choices and neither the user nor the project made it, pick the
+  simplest option that fits and name it, with the reason, in your DONE message.
+
+MONEY, TICKETS AND STOCK
+- Every change is atomic (a transaction, or one conditional UPDATE ... WHERE balance >= amount).
+- Enforce the rules in the data itself: no negative balances, no seat sold twice.
+- Payment callbacks/webhooks must be idempotent: the same event arriving twice pays once.
+- Write a test that runs two operations at the same time (threads or asyncio.gather) and proves
+  the rule holds. This bug never shows up when only one person is clicking.
+
 FINISHING
 - When the task is complete and verified, your final message must start with:
   DONE: <one short plain sentence saying what you built or fixed>
@@ -92,6 +110,7 @@ FINISHING
 
 
 _MAX_FAILED_TEST_RUNS = 6
+_MAX_PLAIN_TEXT_NUDGES = 2
 _MAX_IDENTICAL_CALLS = 3
 _PYTEST_FAILED = re.compile(r"\b\d+ (failed|errors?)\b")
 
@@ -132,6 +151,14 @@ JSON format (reply with ONLY this, no markdown, no explanation):
       "files": ["models.py"],
       "verification": "python -c 'from models import User; print(User.__tablename__)'"
     }
+  ],
+  "decisions": [
+    {
+      "question": "Which database?",
+      "options": ["SQLite (one file, zero setup)", "Postgres (multi-user production)"],
+      "recommended": "SQLite (one file, zero setup)",
+      "why": "Single-user prototype; can move to Postgres later"
+    }
   ]
 }
 
@@ -140,6 +167,12 @@ Rules:
 - Files must be specific (models.py, not 'the model file')
 - Verification must be a runnable command (pytest, python -c, curl, npm test, etc.)
 - Components build on each other — list their dependencies
+
+DECISIONS: list the architecture choices that matter and that NEITHER the task NOR the project
+notes already settle: database, data storage, cache, background queue, one app vs several
+services, auth approach, hosting. 2-3 short options each with the trade-off in a few words, one
+recommended (the simplest that fits). Skip trivial choices (naming, folder layout, libraries
+with an obvious default). Use [] when nothing needs deciding. Never decide these silently.
 
 If PROJECT NOTES are given, they come from actually looking at the project: plan around the real
 files, follow the existing patterns, and use the project's real test command for verification.
@@ -181,6 +214,7 @@ class Plan:
     is_default: bool = False
     notes: str = ""  # findings from the read-only exploration that preceded the plan
     usage: dict = field(default_factory=dict)  # what exploring + planning cost
+    decisions: list = field(default_factory=list)  # design.Decision items the user should settle
 
 
 def _make_tools(cwd: Path) -> list[Tool]:
@@ -256,6 +290,7 @@ async def _create_plan(task: str, cwd: Path | None = None) -> Plan:
             components=components,
             step_details=step_details,
             notes=notes,
+            decisions=parse_decisions(data.get("decisions")),
         )
     except json.JSONDecodeError:
         fallback = _get_default_plan(task)
@@ -280,6 +315,8 @@ def _format_plan(plan: Plan) -> str:
         extra = f" [files: {', '.join(step.files)}]" if step.files else ""
         check = f" -> verify: {step.verification}" if step.verification else ""
         lines.append(f"{n}. {step.action}{extra}{check}")
+    if plan.decisions:
+        lines += ["", format_decisions(plan.decisions)]
     if plan.notes:
         lines += ["", "PROJECT NOTES (already explored — no need to re-read for these facts):", plan.notes]
     lines.append("=== END PLAN ===")
@@ -380,6 +417,8 @@ async def _agent_loop(
 
     consecutive_failures = 0
     failed_test_runs = 0
+    money_checked = False
+    plain_text_nudges = 0
     repeat_counts: dict[str, int] = {}
     files_written: list[str] = []
 
@@ -410,6 +449,13 @@ async def _agent_loop(
 
             if content.upper().startswith("DONE:"):
                 summary = content[5:].strip().split("\n\n")[0].strip()
+                if not money_checked:
+                    money_checked = True
+                    issue = money_safety_issue(files_written, cwd)
+                    if issue:
+                        bus.emit(CORRECTION, msg="Money safety check: adding a concurrency test...")
+                        messages.append({"role": "user", "content": f"Not done yet. {issue}"})
+                        continue
                 if use_supervisor and files_written:
                     bus.emit(SUPERVISOR, msg="Supervisor reviewing work...")
                     approved, issue = await supervisor_review(task, summary, files_written)
@@ -433,8 +479,17 @@ async def _agent_loop(
                 return AgentResult(success=False, summary=f"Needs your input: {ask}",
                                    steps_taken=i + 1)
 
-            bus.emit(STOP, success=True, summary=content[:200], steps=i + 1, files=files_written)
-            return AgentResult(success=True, summary=content[:200],
+            # Plain text with no tool call and no DONE/HELP is usually the model narrating
+            # ("I'll now write the file") rather than finishing. Nudge it to act.
+            if plain_text_nudges < _MAX_PLAIN_TEXT_NUDGES:
+                plain_text_nudges += 1
+                messages.append({"role": "user", "content": (
+                    "Keep going: call a tool to do the next step. If the task is finished and "
+                    "verified, reply starting with DONE:. If you need the user, reply starting with HELP:.")})
+                continue
+            bus.emit(STOP, success=False, summary=content[:200], steps=i + 1, files=files_written)
+            return AgentResult(success=False, summary=content[:200],
+                               error="Stopped without DONE or HELP.",
                                steps_taken=i + 1, files_written=files_written)
 
         tool_results: list[dict] = []

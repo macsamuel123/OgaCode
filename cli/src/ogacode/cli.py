@@ -99,6 +99,7 @@ def main() -> None:
                     "step_details": [dataclasses.asdict(s) for s in p.step_details],
                     "is_default": p.is_default,
                     "notes": p.notes,
+                    "decisions": [dataclasses.asdict(d) for d in p.decisions],
                 }), flush=True)
                 return
 
@@ -117,6 +118,7 @@ def main() -> None:
                     "components": [dataclasses.asdict(c) for c in p.components],
                     "step_details": [dataclasses.asdict(s) for s in p.step_details],
                     "is_default": p.is_default,
+                    "decisions": [dataclasses.asdict(d) for d in p.decisions],
                 }), flush=True)
 
                 line = sys.stdin.readline()
@@ -130,6 +132,9 @@ def main() -> None:
                 if approval.get("action") != "approve":
                     print(json.dumps({"type": "cancelled"}), flush=True)
                     return
+                answers = approval.get("decisions") or {}
+                for n, decision in enumerate(p.decisions):
+                    decision.choose(answers.get(str(n)) if isinstance(answers, dict) else None)
 
                 bus = EventBus()
                 bus.on_any(make_audit_listener())
@@ -178,6 +183,22 @@ def _print_help() -> None:
     console.print("Flags: --stream  --json  --offline  --plan  --version")
 
 
+def _ask_design_decisions(decisions: list) -> None:
+    """Architecture choices are the user's call: show the trade-offs, default to the recommendation."""
+    if not decisions:
+        return
+    console.print("  [bold]A few design choices first[/] [dim](Enter = recommended)[/]")
+    for d in decisions:
+        console.print(f"\n  [bold]{d.question}[/]" + (f" [dim]- {d.why}[/]" if d.why else ""))
+        for n, option in enumerate(d.options, 1):
+            mark = " [green](recommended)[/]" if option == d.recommended else ""
+            console.print(f"    {n}. {option}{mark}")
+        answer = click.prompt("  Choose", default="", show_default=False)
+        d.choose(answer)
+        console.print(f"  [dim]-> {d.chosen}[/]")
+    console.print()
+
+
 def _print_usage(usage: dict, plan_usage: dict | None = None) -> None:
     """One line on what the task cost, so data and money spent are never a surprise."""
     if not usage:
@@ -207,6 +228,7 @@ async def _run(prompt: str, cwd: Path, *, stream: bool, json_output: bool,
         for i, step in enumerate(plan.steps, 1):
             console.print(f"  {i}. {step}")
         console.print()
+        _ask_design_decisions(plan.decisions)
         if not click.confirm("  Proceed with this plan?", default=True):
             console.print("  [dim]Cancelled.[/]")
             return
