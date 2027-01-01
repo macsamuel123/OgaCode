@@ -27,3 +27,29 @@ def file_exists_with(path: Path, *keywords: str) -> bool:
         return False
     text = path.read_text(encoding="utf-8", errors="replace").lower()
     return all(kw.lower() in text for kw in keywords)
+
+
+def _llm_configured() -> bool:
+    """Same lookup the router uses: env vars first, then the OS keychain."""
+    import os
+    url, token = os.getenv("OGACODE_SERVER_URL", ""), os.getenv("OGACODE_TOKEN", "")
+    if not (url and token):
+        try:
+            import keyring
+            url = url or keyring.get_password("ogacode", "server_url") or ""
+            token = token or keyring.get_password("ogacode", "token") or ""
+        except Exception:
+            pass
+    return bool(url and token)
+
+
+def pytest_collection_modifyitems(config, items):
+    """Tests marked `slow` call a real model: skip them (instead of failing) when no
+    model is configured, so the normal suite shows real breakage only."""
+    import pytest
+    if _llm_configured():
+        return
+    skip = pytest.mark.skip(reason="needs a configured model (run `ogacode setup`)")
+    for item in items:
+        if "slow" in item.keywords:
+            item.add_marker(skip)
